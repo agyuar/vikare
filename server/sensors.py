@@ -54,12 +54,16 @@ def roommap():
     return jsonify(ok=True, file=path), 200
 
 # Firmware OTA endpoint: el ESP32 (2.2-robust) descarga /firmware/main.py
+# 2026-12-23: serve the minified build when available — the ESP32 heap is tight
+# after hours of uptime and the 32 KB download/compile kept failing silently.
 @app.route('/firmware/main.py')
 def serve_firmware():
+    fw_min = os.path.join(SERVER_DIR, 'firmware', 'main.min.py')
     fw = os.path.join(SERVER_DIR, 'firmware', 'main.py')
-    if not os.path.exists(fw):
+    path = fw_min if os.path.exists(fw_min) else fw
+    if not os.path.exists(path):
         return jsonify(error="no firmware available"), 404
-    return send_file(fw, mimetype='text/x-python')
+    return send_file(path, mimetype='text/x-python')
 
 if __name__ == '__main__':
     # Create directory if not exists
