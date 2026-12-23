@@ -1,10 +1,12 @@
 #!/usr/bin/python
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, send_file
 import os
+import time
 import yaml
 import json
 
 app = Flask(__name__)
+SERVER_DIR = os.path.dirname(os.path.abspath(__file__))
 
 EVENTS_FILE="/usr/local/src/data/event.log"
 @app.route('/sensors', methods=['POST'])
@@ -37,6 +39,27 @@ def return_instructions():
         return yaml_content
     else:
         return jsonify(error="File instructions.yaml does not exist"), 404
+
+# Room-mapping endpoint: el ESP32 (v2.11+) POSTea el resultado de `room_map`
+@app.route('/roommap', methods=['POST'])
+def roommap():
+    data = request.get_json()
+    if not data:
+        return jsonify(error="no json"), 400
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'roommap_{}.json'.format(stamp))
+    with open(path, 'w') as f:
+        json.dump(data, f, indent=1)
+    print("roommap saved:", path, flush=True)
+    return jsonify(ok=True, file=path), 200
+
+# Firmware OTA endpoint: el ESP32 (2.2-robust) descarga /firmware/main.py
+@app.route('/firmware/main.py')
+def serve_firmware():
+    fw = os.path.join(SERVER_DIR, 'firmware', 'main.py')
+    if not os.path.exists(fw):
+        return jsonify(error="no firmware available"), 404
+    return send_file(fw, mimetype='text/x-python')
 
 if __name__ == '__main__':
     # Create directory if not exists

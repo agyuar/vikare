@@ -1,7 +1,7 @@
 {
     "wifi": {
-        "essid": "wifissid",
-        "password": "wifipassword"
+        "essid": "DIGIFIBRA-fyK9",
+        "password": "x44ySfyyTs"
     },
-    "serviceUrl": "http://vikare.192-168-43-130.nip.io"
+    "serviceUrl": "http://192.168.21.183:5001"
 }

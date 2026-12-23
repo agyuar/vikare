@@ -91,9 +91,13 @@ def sync_time():
         except OSError as e:
             print(f"❌ ntptime failed ({e}), retrying... {i+1}/{retries}")
             time.sleep(1)
-    else:
-        print("⚠️ No se pudo sincronizar la hora con el servidor NTP.")
-        exit (1)
+    # FIX (2026-11-25): NTP falló. ANTES llamaba exit(1) => reboot loop, y el
+    # dispositivo NUNCA llegaba al main loop (telemetría + OTA). Ahora NO
+    # reinicia: continúa con una hora por defecto (epoch) para que el equipo
+    # siga online y pueda recibir instrucciones/OTA. El timestamp de la
+    # telemetría será impreciso, pero los datos fluyen.
+    print("⚠️ NTP falló; continúo sin hora sincronizada (el equipo sigue online).")
+    return time.gmtime(0)
 
 def start_roomba():
     # Switch on physically the roomba 8xx using a relay in pin 32
@@ -307,6 +311,7 @@ def send_sensors_data(sensors_data, service_url):
     headers = {'Content-Type': 'application/json'}
 
     try:
+        sensors_data["firmware"] = FIRMWARE_VERSION
         post_data = ujson.dumps(sensors_data)
         try:
             res = urequests.post(request_url, headers=headers, data=post_data)
@@ -435,10 +440,60 @@ def turn_right(angle):
     uart.write(STOP)
 #    power_led()
 
+## OTA: actualizar firmware sin cable
+FIRMWARE_VERSION = "2.1-ota"
+
+def perform_ota(base_url):
+    """Descarga main.py del servidor, valida la sintaxis y lo aplica con reboot."""
+    url = base_url + "/firmware/main.py"
+    print("OTA: descargando", url)
+    try:
+        resp = urequests.get(url)
+        new_text = resp.text
+        resp.close()
+    except Exception as e:
+        print("OTA-ERROR: no se pudo descargar el firmware:", e)
+        return False
+
+    # 1) Validar sintaxis ANTES de tocar el firmware actual
+    try:
+        compile(new_text, "main.py", "exec")
+    except SyntaxError as e:
+        print("OTA-ERROR: nuevo firmware con error de sintaxis, se ignora:", e)
+        return False
+    except Exception as e:
+        print("OTA-ERROR: no se pudo validar el firmware:", e)
+        return False
+
+    # 2) Reemplazo seguro: escribir a temporal + renombrar (atomico en littlefs)
+    import os
+    try:
+        with open("/main_new.py", "w") as f:
+            f.write(new_text)
+        # Respaldo del firmware actual (recuperable por USB si algo falla)
+        try:
+            os.rename("/main.py", "/main.py.bak")
+        except Exception:
+            pass
+        os.rename("/main_new.py", "/main.py")
+    except Exception as e:
+        print("OTA-ERROR: fallo escribiendo el firmware:", e)
+        return False
+
+    print("OTA-OK: firmware actualizado. Reiniciando...")
+    time.sleep(1)
+    machine.reset()
+    return True
+
+
 def execute_instructions(instructions):
     if "steps" in instructions:
         for step in instructions["steps"]:
             # steps has a key value pair. Print the key and value
+            if "ota" in step:
+                _cfg = load_config()
+                perform_ota(_cfg["serviceUrl"])
+                continue
             if "dock" in step:
                 send_roomba_cmd(DOCK)
             if "turn_left" in step:
