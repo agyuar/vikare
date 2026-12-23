@@ -1,0 +1,59 @@
+{
+ "fw": "2.17-busquiet",
+ "time": "2026-12-23-11-26-49",
+ "radius_mm": 178,
+ "hits": [
+  {
+   "drive_ms": 18211,
+   "cx": -0.052,
+   "d_mm_board": 204,
+   "d_src": "board",
+   "hit": true,
+   "h_drive": 104.6,
+   "cy": 0.197,
+   "slip_deg": null,
+   "h_after": 104.6,
+   "d_m": 0.204,
+   "i": 0
+  },
+  {
+   "drive_ms": 833,
+   "cx": -0.132,
+   "d_mm_board": 2,
+   "d_src": "time",
+   "hit": true,
+   "h_drive": 195.2,
+   "cy": 0.176,
+   "slip_deg": null,
+   "h_after": 195.2,
+   "d_m": 0.083,
+   "i": 1
+  },
+  {
+   "drive_ms": 8035,
+   "cx": -0.109,
+   "d_mm_board": 86,
+   "d_src": "board",
+   "hit": true,
+   "h_drive": 285.4,
+   "cy": 0.093,
+   "slip_deg": null,
+   "h_after": 285.4,
+   "d_m": 0.086,
+   "i": 2
+  },
+  {
+   "drive_ms": 762,
+   "cx": -0.036,
+   "d_mm_board": 0,
+   "d_src": "time",
+   "hit": true,
+   "h_drive": 15.8,
+   "cy": 0.113,
+   "slip_deg": null,
+   "h_after": 15.8,
+   "d_m": 0.076,
+   "i": 3
+  }
+ ]
+}

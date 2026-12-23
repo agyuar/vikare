@@ -201,18 +201,28 @@ def start_roomba():
 # ==============================================================================
 
 def get_distance():
-    try:
-        drain_uart()
-        uart.write(REQUEST_DISTANCE)
-        safe_sleep(20) # 20ms
-        distance_data = uart.read(2)
-        if distance_data and len(distance_data) == 2:
-            high, low = distance_data
-            distance = (high << 8) | low
-            if distance > 32767: distance -= 65536
-            return (distance * 25 / 30.5) * -1
-    except Exception as e:
-        print(f"⚠️ Distance read error: {e}")
+    # v2.18: 20 ms settle was too short and a single attempt returned stale
+    # zeros (telemetry showed distance -0.0 forever). Retry x3 with 60 ms and
+    # expose the raw signed 16-bit packet value in telemetry (distance_raw) so
+    # the parse/conversion can be validated from event.log without serial.
+    for attempt in range(3):
+        try:
+            drain_uart()
+            uart.write(REQUEST_DISTANCE)
+            safe_sleep(60)
+            distance_data = uart.read(2)
+            if distance_data and len(distance_data) == 2:
+                high, low = distance_data
+                raw = int.from_bytes(bytes([high, low]), 'big')
+                if raw > 32767:
+                    raw -= 65536
+                if raw != 0 or attempt == 2:
+                    # stash raw for telemetry (diagnostic)
+                    global _distance_raw
+                    _distance_raw = raw
+                    return (raw * 25 / 30.5) * -1
+        except Exception as e:
+            print(f"⚠️ Distance read error: {e}")
     return None
 
 def get_battery_percentage():
@@ -312,6 +322,7 @@ def get_cliff():
 # v2.14: last turn diagnostic (gyro measured vs compass says), for telemetry
 LAST_TURN = None
 _tick = 0
+_distance_raw = 0
 
 
 def get_sensors_data():
@@ -319,6 +330,8 @@ def get_sensors_data():
     sensors_data = {}
     try: sensors_data['distance'] = get_distance()
     except: sensors_data['distance'] = None
+    try: sensors_data['distance_raw'] = _distance_raw
+    except: pass
     try: sensors_data['battery'] = get_battery_percentage()
     except: sensors_data['battery'] = -1
     # v2.17: compass NO longer read every tick here (bus quieting); see the
@@ -578,15 +591,21 @@ def drive_until_bump(max_ms):
 
 
 def _pick_distance_m(delta_mm, ms):
-    """Prefer board odometry when sane; fall back to time-based 100 mm/s."""
+    """Prefer board odometry when sane; fall back to time-based 100 mm/s.
+    v2.18: cross-check board against the time-based estimate — if they disagree
+    by more than 50%, the board reading is garbage (the distance packet has a
+    history of returning zeros) and time wins."""
+    t_based = (ms / 1000.0) * 0.1
     if delta_mm is not None:
         try:
             d = abs(int(delta_mm)) / 1000.0
             if 0.02 <= d <= 5.0:
-                return d, 'board'
+                if abs(d - t_based) <= max(0.5 * t_based, 0.05):
+                    return d, 'board'
+                print("odometry: board {:.3f} vs time {:.3f} disagree -> time".format(d, t_based))
         except Exception:
             pass
-    return (ms / 1000.0) * 0.1, 'time'
+    return t_based, 'time'
 
 
 def room_map(max_hits=10, turn_deg=90):
@@ -697,7 +716,7 @@ def send_roomba_cmd(cmd):
 # ==============================================================================
 # OTA
 # ==============================================================================
-FIRMWARE_VERSION = "2.17-busquiet"
+FIRMWARE_VERSION = "2.18-odometry"
 
 def perform_ota(base_url):
     url = base_url + "/firmware/main.py"
