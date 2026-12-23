@@ -116,6 +116,11 @@ try:
 except Exception as e:
     print(f"⚠️ Compass init failed: {e}. Will retry lazily.")
     _compass = None
+_compass_fails = 0
+
+# v2.15: absolute heading integrated from the gyro (compass unreliable).
+# Seeded from the compass at boot when it answers; otherwise 0.
+GYRO_HEADING = 0.0
 
 def drain_uart():
     """Drop stale RX bytes before a request/response query (review 2026-12-23:
@@ -231,18 +236,28 @@ def get_battery_percentage():
         return -1
 
 def get_compass_angle():
+    global _compass, _compass_fails
     try:
         # Review 2026-12-23: instance created ONCE at boot (re-instantiating the
         # driver per call re-inits the shared I2C bus every telemetry tick and
         # every turn verify — glitch-prone). Falls back to a fresh instance only
         # if the boot one is missing.
-        global _compass
+        # v2.15: the compass went permanently -1 after heavy I2C traffic (gyro
+        # reads every tick); recreate the driver after 3 consecutive failures
+        # instead of staying dead forever.
         if _compass is None:
             _compass = HMC5883L(scl=21, sda=22)
+            _compass_fails = 0
         x, y, z = _compass.read()
         degrees, minutes = _compass.heading(x, y)
+        _compass_fails = 0
         return ((degrees - 90) % 360)
     except Exception as e:
+        _compass_fails += 1
+        if _compass_fails >= 3:
+            print(f"⚠️ Compass failed {3}x; recreating driver: {e}")
+            _compass = None
+            _compass_fails = 0
         print(f"⚠️ Compass read error: {e}")
         return -1
 
@@ -452,6 +467,12 @@ def _gyro_spin(direction, target, margin=25):
     if locked is None:
         print("gyro_spin: no usable gyro sample, fallback")
         return None
+    # v2.15: keep the absolute gyro-integrated heading up to date
+    global GYRO_HEADING
+    if direction == 'right':
+        GYRO_HEADING = (GYRO_HEADING + acc) % 360
+    else:
+        GYRO_HEADING = (GYRO_HEADING - acc) % 360
     return acc
 
 
@@ -556,14 +577,19 @@ def _pick_distance_m(delta_mm, ms):
 
 def room_map(max_hits=10, turn_deg=90):
     """Trace the room perimeter by driving until bump + closed-loop 90° turns.
-    Returns a JSON-serializable dict with the hit chain (or None on failure)."""
+    Returns a JSON-serializable dict with the hit chain (or None on failure).
+    v2.15: heading comes from the gyro-integrated absolute heading (compass
+    proved unreliable after big rotations); compass is read only as a
+    cross-check logged per hit."""
     hits = []
     x = 0.0
     y = 0.0
-    h = get_compass_angle()
-    if h < 0:
-        print("room_map: sin brújula, aborto")
-        return None
+    h = GYRO_HEADING
+    c0 = get_compass_angle()
+    if c0 >= 0:
+        print("room_map: gyro heading {} (compass says {})".format(round(h), c0))
+    else:
+        print("room_map: gyro heading {} (compass dead)".format(round(h)))
     print("room_map: inicio, heading={}".format(h))
     for i in range(max_hits):
         feed_wdt()
@@ -573,13 +599,11 @@ def room_map(max_hits=10, turn_deg=90):
         ny = math.sin(math.radians(h))
         cx = x + d * nx
         cy = y + d * ny
-        h_after = get_compass_angle()
+        h_after = GYRO_HEADING
         slip = None
-        if h_after >= 0:
-            slip = (h_after - h) % 360
         rec = {'i': i, 'hit': hit, 'd_mm_board': delta_mm, 'd_m': round(d, 3),
-               'd_src': dsrc, 'drive_ms': ms, 'h_drive': h,
-               'h_after': h_after, 'slip_deg': slip,
+               'd_src': dsrc, 'drive_ms': ms, 'h_drive': round(h, 1),
+               'h_after': round(h_after, 1), 'slip_deg': slip,
                'cx': round(cx, 3), 'cy': round(cy, 3)}
         hits.append(rec)
         print("room_map #{}: hit={} d={}m({}) h={} slip={} -> ({}, {})".format(
@@ -587,8 +611,7 @@ def room_map(max_hits=10, turn_deg=90):
         x, y = cx, cy
         if i < max_hits - 1:
             turn_right(turn_deg)
-            h2 = get_compass_angle()
-            h = h2 if h2 >= 0 else (h - turn_deg) % 360
+            h = GYRO_HEADING
     result = {'fw': FIRMWARE_VERSION, 'time': actual_time(),
               'radius_mm': ROBOT_RADIUS_MM, 'hits': hits}
     try:
@@ -660,7 +683,7 @@ def send_roomba_cmd(cmd):
 # ==============================================================================
 # OTA
 # ==============================================================================
-FIRMWARE_VERSION = "2.14.1"
+FIRMWARE_VERSION = "2.15-gyroheading"
 
 def perform_ota(base_url):
     url = base_url + "/firmware/main.py"
@@ -722,6 +745,15 @@ def main_program():
     sta_if = wifi(config["wifi"]["essid"], config["wifi"]["password"])
     sync_time()
     start_roomba()
+
+    # v2.15: seed the gyro-integrated absolute heading from the compass
+    _c = get_compass_angle()
+    global GYRO_HEADING
+    if _c >= 0:
+        GYRO_HEADING = float(_c)
+        print("GYRO_HEADING seeded from compass: {}".format(_c))
+    else:
+        print("GYRO_HEADING: compass dead at boot, starting at 0")
 
     # Check motors (Short moves)
     forward(1)
