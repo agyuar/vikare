@@ -310,6 +310,7 @@ def get_cliff():
 
 # v2.14: last turn diagnostic (gyro measured vs compass says), for telemetry
 LAST_TURN = None
+_tick = 0
 
 
 def get_sensors_data():
@@ -328,13 +329,21 @@ def get_sensors_data():
     except: sensors_data['cliff'] = {}
     # v2.14: gyro/accel in telemetry (get_gyroscope existed but was never
     # called; shock detection gives real bump evidence in event.log)
-    try:
-        g = get_gyroscope()
-        if g:
-            sensors_data['gyro'] = g['gyro']
-            sensors_data['accel'] = g['accel']
-            sensors_data['shock'] = g['shock_detected']
-    except: pass
+    # v2.16: THROTTLED to every 4th tick. 2026-12-23 telemetry showed a perfect
+    # inverse correlation on the shared I2C bus: ticks where the compass read
+    # succeeded had gyro=None and vice versa. Reading both every tick makes one
+    # of them fail; throttling the gyro (cosmetic at rest) lets the compass
+    # live. Gyro integration during turns is unaffected (runs in its own loop).
+    global _tick
+    _tick += 1
+    if _tick % 4 == 0:
+        try:
+            g = get_gyroscope()
+            if g:
+                sensors_data['gyro'] = g['gyro']
+                sensors_data['accel'] = g['accel']
+                sensors_data['shock'] = g['shock_detected']
+        except: pass
     try:
         if LAST_TURN: sensors_data['last_turn'] = LAST_TURN
     except: pass
@@ -683,7 +692,7 @@ def send_roomba_cmd(cmd):
 # ==============================================================================
 # OTA
 # ==============================================================================
-FIRMWARE_VERSION = "2.15-gyroheading"
+FIRMWARE_VERSION = "2.16-throttle"
 
 def perform_ota(base_url):
     url = base_url + "/firmware/main.py"
