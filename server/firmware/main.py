@@ -245,19 +245,20 @@ def get_compass_angle():
         # v2.15: the compass went permanently -1 after heavy I2C traffic (gyro
         # reads every tick); recreate the driver after 3 consecutive failures
         # instead of staying dead forever.
+        # v2.17: recreation REMOVED — it made things worse: the fresh HMC5883L
+        # constructor re-inits I2C(0) and kills the MPU6050 handle (gyro went
+        # to None forever after the first recreation). The bus is now kept
+        # quiet instead (throttled reads, see get_sensors_data).
         if _compass is None:
             _compass = HMC5883L(scl=21, sda=22)
-            _compass_fails = 0
         x, y, z = _compass.read()
         degrees, minutes = _compass.heading(x, y)
         _compass_fails = 0
         return ((degrees - 90) % 360)
     except Exception as e:
         _compass_fails += 1
-        if _compass_fails >= 3:
-            print(f"⚠️ Compass failed {3}x; recreating driver: {e}")
-            _compass = None
-            _compass_fails = 0
+        if _compass_fails == 3:
+            print(f"⚠️ Compass failed 3x in a row (bus quieting on; gyro heading is the source of truth): {e}")
         print(f"⚠️ Compass read error: {e}")
         return -1
 
@@ -320,8 +321,9 @@ def get_sensors_data():
     except: sensors_data['distance'] = None
     try: sensors_data['battery'] = get_battery_percentage()
     except: sensors_data['battery'] = -1
-    try: sensors_data['compass'] = get_compass_angle()
-    except: sensors_data['compass'] = -1
+    # v2.17: compass NO longer read every tick here (bus quieting); see the
+    # throttled read below (every 2nd tick).
+    sensors_data['compass'] = -1
     try: sensors_data['bumpers'] = check_for_collision()
     except: sensors_data['bumpers'] = 'unknown'
     sensors_data['time'] = actual_time()
@@ -336,7 +338,10 @@ def get_sensors_data():
     # live. Gyro integration during turns is unaffected (runs in its own loop).
     global _tick
     _tick += 1
-    if _tick % 4 == 0:
+    if _tick % 2 == 0:
+        try: sensors_data['compass'] = get_compass_angle()
+        except: pass
+    if _tick % 8 == 0:
         try:
             g = get_gyroscope()
             if g:
@@ -692,7 +697,7 @@ def send_roomba_cmd(cmd):
 # ==============================================================================
 # OTA
 # ==============================================================================
-FIRMWARE_VERSION = "2.16-throttle"
+FIRMWARE_VERSION = "2.17-busquiet"
 
 def perform_ota(base_url):
     url = base_url + "/firmware/main.py"
