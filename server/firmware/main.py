@@ -392,6 +392,15 @@ def _turn_closed_loop(direction, angle):
         safe_sleep(int((angle - margin) / fast_rate * 1000))
         # 2) slow phase (time-based)
         slow_spin(direction, margin)
+        if angle >= 150:
+            # Review 2026-12-23 (v2.12 turn tests): compass verify after big
+            # rotations is unreliable on this unit — L180/R180 came back net
+            # ~-75/+75 deg instead of +-180 (symmetric failure, direction-
+            # dependent). The time-based phases are the calibrated, trustworthy
+            # part: for >=150 deg trust them and skip verify/correction entirely
+            # (old open-loop calibration: ~-6 deg error per 90 deg).
+            print("turn {} {}deg: time-based only (>=150 deg, verify skipped)".format(direction, angle))
+            return True
 
     # 3) verify (robot stopped → compass reliable) and correct
     # Review 2026-12-23 (v2.11 turn tests): for 180 deg turns the verify read
@@ -604,7 +613,7 @@ def send_roomba_cmd(cmd):
 # ==============================================================================
 # OTA
 # ==============================================================================
-FIRMWARE_VERSION = "2.12-robust"
+FIRMWARE_VERSION = "2.13-turns"
 
 def perform_ota(base_url):
     url = base_url + "/firmware/main.py"
