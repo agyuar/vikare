@@ -293,6 +293,10 @@ def get_cliff():
             cliff_sensors[name] = -1
     return cliff_sensors
 
+# v2.14: last turn diagnostic (gyro measured vs compass says), for telemetry
+LAST_TURN = None
+
+
 def get_sensors_data():
     # Wrap each call to ensure one failed sensor doesn't block the others
     sensors_data = {}
@@ -315,6 +319,9 @@ def get_sensors_data():
             sensors_data['gyro'] = g['gyro']
             sensors_data['accel'] = g['accel']
             sensors_data['shock'] = g['shock_detected']
+    except: pass
+    try:
+        if LAST_TURN: sensors_data['last_turn'] = LAST_TURN
     except: pass
     return sensors_data
 
@@ -473,6 +480,8 @@ def _turn_closed_loop(direction, angle):
         compass_delta -= 360
     print("turn {} {}deg: gyro_measured={:.1f} compass_says={:+d} (diag only)".format(
         direction, angle, meas, compass_delta))
+    global LAST_TURN
+    LAST_TURN = {'dir': direction, 'cmd': angle, 'gyro': round(meas, 1), 'compass': compass_delta}
     return True
 
 def turn_left(angle):
@@ -651,7 +660,7 @@ def send_roomba_cmd(cmd):
 # ==============================================================================
 # OTA
 # ==============================================================================
-FIRMWARE_VERSION = "2.14-gyro"
+FIRMWARE_VERSION = "2.14.1"
 
 def perform_ota(base_url):
     url = base_url + "/firmware/main.py"

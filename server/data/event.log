@@ -464792,3 +464792,5 @@
 {"time": "2026-12-23-11-17-56", "battery": 82.34422, "cliff": {"front_left": 0, "right": 0, "left": 0, "front_right": 0}, "bumpers": false, "compass": 40, "distance": -0.0, "firmware": "2.13-turns"}
 {"time": "2026-12-23-11-17-59", "battery": 82.30712, "cliff": {"front_left": 0, "right": 0, "left": 0, "front_right": 0}, "bumpers": false, "compass": 40, "distance": -0.0, "firmware": "2.13-turns"}
 {"time": "2026-12-23-11-18-01", "battery": 82.30712, "cliff": {"front_left": 0, "right": 0, "left": 0, "front_right": 0}, "bumpers": false, "compass": 40, "distance": -0.0, "firmware": "2.13-turns"}
+{"time": "2026-12-23-11-18-04", "battery": 82.30712, "cliff": {"front_left": 0, "right": 0, "left": 0, "front_right": 0}, "bumpers": false, "compass": 40, "distance": -0.0, "firmware": "2.13-turns"}
+{"gyro": {"x": -1.13, "z": 0.05, "y": 1.25}, "shock": false, "distance": -0.0, "accel": {"x": 0.0, "z": 0.98, "y": -0.03}, "firmware": "2.14-gyro", "bumpers": false, "battery": 82.27003, "cliff": {"front_left": 0, "right": 0, "left": 0, "front_right": 0}, "time": "2026-12-23-11-18-21", "compass": -1}
