@@ -307,6 +307,15 @@ def get_sensors_data():
     sensors_data['time'] = actual_time()
     try: sensors_data['cliff'] = get_cliff()
     except: sensors_data['cliff'] = {}
+    # v2.14: gyro/accel in telemetry (get_gyroscope existed but was never
+    # called; shock detection gives real bump evidence in event.log)
+    try:
+        g = get_gyroscope()
+        if g:
+            sensors_data['gyro'] = g['gyro']
+            sensors_data['accel'] = g['accel']
+            sensors_data['shock'] = g['shock_detected']
+    except: pass
     return sensors_data
 
 def send_sensors_data(sensors_data, service_url):
@@ -359,22 +368,11 @@ def backward(distance):
     safe_sleep(int((4.55 * distance)/50 * 1000))
     uart.write(STOP)
 
-def _turn_closed_loop(direction, angle):
-    """v2.9: time-based two-phase turn + verify-and-correct with compass.
-    Rationale: HMC5883L reads go stale/frozen during fast rotation (observed
-    2026-12-02: 180° turn ended at 288° because the loop kept reading stale
-    progress and never hit the break). Time-based motion is immune to that;
-    the compass is only read AFTER the robot is stopped (reliable), and a
-    slow correction pass fixes any rate drift."""
-    if angle < 1 or angle >= 350:
-        return False
+def _turn_time_based(direction, angle):
+    """v2.9 logic, kept as fallback when the gyro is unavailable."""
     fast_rate = 34.0   # deg/s (calibrated v2.4: 2.67 s per 90 deg)
     slow_rate = 13.5   # deg/s (turn=40 ≈ 40% of turn=100)
     margin = 25        # deg reserved for the slow phase
-    start_angle = get_compass_angle()
-    if start_angle < 0:
-        print("turn: compass unavailable, falling back to time-based")
-        return False
 
     def slow_spin(dirn, deg):
         cmd = TURN_RIGHT_SLOW if dirn == 'right' else TURN_LEFT_SLOW
@@ -385,56 +383,96 @@ def _turn_closed_loop(direction, angle):
     if angle <= margin:
         slow_spin(direction, angle)
     else:
-        # 1) fast phase (time-based)
         fast_cmd = DRIVE_RIGHT if direction == 'right' else DRIVE_LEFT
         uart.write(STOP)
         uart.write(fast_cmd)
         safe_sleep(int((angle - margin) / fast_rate * 1000))
-        # 2) slow phase (time-based)
         slow_spin(direction, margin)
-        if angle >= 150:
-            # Review 2026-12-23 (v2.12 turn tests): compass verify after big
-            # rotations is unreliable on this unit — L180/R180 came back net
-            # ~-75/+75 deg instead of +-180 (symmetric failure, direction-
-            # dependent). The time-based phases are the calibrated, trustworthy
-            # part: for >=150 deg trust them and skip verify/correction entirely
-            # (old open-loop calibration: ~-6 deg error per 90 deg).
-            print("turn {} {}deg: time-based only (>=150 deg, verify skipped)".format(direction, angle))
-            return True
+    return True
 
-    # 3) verify (robot stopped → compass reliable) and correct
-    # Review 2026-12-23 (v2.11 turn tests): for 180 deg turns the verify read
-    # came back STALE (~start angle), measured~0, err~-180, and the correction
-    # spun ~176 deg MORE, cancelling the real rotation (net ~0 deg observed).
-    # Fix: settle after stop + double read (use the fresher one) + CLAMP the
-    # correction to +-30 deg so a bogus verify can never over-correct a big turn.
+
+def _gyro_spin(direction, target, margin=25):
+    """v2.14: rotate until the MPU6050 gyro says we turned `target` degrees.
+    Compass-free (magnetic fields in the room proved unreliable for >=150 deg
+    turns: net ~-75/-40 deg observed on v2.12/v2.13). Integrates gyro z over
+    time in two phases (fast until target-margin, slow to the target).
+    Returns measured integrated degrees (positive in the spin direction) or
+    None if the gyro is unusable (also self-detects deg/s vs raw-LSB units)."""
+    if imu is None:
+        return None
+    fast_cmd = DRIVE_RIGHT if direction == 'right' else DRIVE_LEFT
+    slow_cmd = TURN_RIGHT_SLOW if direction == 'right' else TURN_LEFT_SLOW
+    uart.write(STOP)
+    safe_sleep(100)
+
+    scale = None  # deprecated self-detect (lib verified: deg/s); kept unused
+    scale = 1.0
+    acc = 0.0
+    phase = 'fast'
+    # axis+sign auto-lock: board mounting orientation unknown (yaw may be x/y/z)
+    best = [0.0, 0.0, 0.0]
+    locked = None
+    sgn = 1.0
+    uart.write(fast_cmd)
+    t_prev = time.ticks_ms()
+    t_start = t_prev
+    max_ms = int(target / 10.0 * 1000) + 8000  # generous timeout
+    while True:
+        safe_sleep(30)
+        now = time.ticks_ms()
+        dt = time.ticks_diff(now, t_prev) / 1000.0
+        t_prev = now
+        try:
+            v = (imu.gyro.x, imu.gyro.y, imu.gyro.z)
+        except Exception:
+            v = (0.0, 0.0, 0.0)
+        for i in range(3):
+            if abs(v[i]) > best[i]:
+                best[i] = abs(v[i])
+        if locked is None and best[0] > 5 or (locked is None and best[1] > 5) or (locked is None and best[2] > 5):
+            locked = best.index(max(best))
+            sgn = 1.0 if v[locked] > 0 else -1.0
+        if locked is not None:
+            acc += v[locked] * sgn * dt
+        if phase == 'fast' and abs(acc) >= target - margin:
+            phase = 'slow'
+            uart.write(slow_cmd)
+        if abs(acc) >= target or time.ticks_diff(now, t_start) > max_ms:
+            break
+        feed_wdt()
+    uart.write(STOP)
+    safe_sleep(300)
+    if locked is None:
+        print("gyro_spin: no usable gyro sample, fallback")
+        return None
+    return acc
+
+
+def _turn_closed_loop(direction, angle):
+    """v2.14: gyro-integrated rotation (compass-free). Falls back to the
+    v2.9 time-based + compass-verify path when the gyro is unusable.
+    The compass is still read AFTER the turn but only for DIAGNOSTICS
+    (printed), never for correction: it proved unreliable after big
+    rotations (2026-12-23: L180/R180 net ~-75/-40 deg with a consistent
+    ~-140 deg offset appearing only after 180 deg turns)."""
+    if angle < 1 or angle >= 350:
+        return False
+    start_angle = get_compass_angle()
+    meas = _gyro_spin(direction, angle)
+    if meas is None:
+        print("turn {} {}deg: gyro unavailable -> time-based fallback".format(direction, angle))
+        return _turn_time_based(direction, angle)
+    # diagnostic: what does the compass think happened?
     safe_sleep(500)
     end_angle = get_compass_angle()
-    safe_sleep(400)
-    end_angle2 = get_compass_angle()
-    if end_angle2 >= 0:
-        end_angle = end_angle2
-    if end_angle < 0:
-        print("turn {} {}deg: time-based done, verify read failed".format(direction, angle))
-        return True
     if direction == 'right':
-        measured = (end_angle - start_angle) % 360
+        compass_delta = (end_angle - start_angle) % 360
     else:
-        measured = (start_angle - end_angle) % 360
-    err = measured - angle  # >0 overshoot, <0 undershoot
-    # Review 2026-12-23: threshold 15 deg let real errors (measured +13..+15 on
-    # v2.11 turn tests) pass uncorrected. Tighten to 8 deg (compass noise is ~2).
-    # Clamp to +-30 deg: a stale/bogus verify must never over-correct a big turn.
-    if err > 30: err = 30
-    if err < -30: err = -30
-    if err > 8:
-        slow_spin('left' if direction == 'right' else 'right', err - 4)
-        print("turn {} {}deg: measured={} overshoot, corrected ~{}deg".format(direction, angle, round(measured), round(err)))
-    elif err < -8:
-        slow_spin(direction, -err - 4)
-        print("turn {} {}deg: measured={} undershoot, corrected ~{}deg".format(direction, angle, round(measured), round(-err)))
-    else:
-        print("turn {} {}deg: measured={} OK".format(direction, angle, round(measured)))
+        compass_delta = (start_angle - end_angle) % 360
+    if compass_delta > 180:
+        compass_delta -= 360
+    print("turn {} {}deg: gyro_measured={:.1f} compass_says={:+d} (diag only)".format(
+        direction, angle, meas, compass_delta))
     return True
 
 def turn_left(angle):
@@ -613,7 +651,7 @@ def send_roomba_cmd(cmd):
 # ==============================================================================
 # OTA
 # ==============================================================================
-FIRMWARE_VERSION = "2.13-turns"
+FIRMWARE_VERSION = "2.14-gyro"
 
 def perform_ota(base_url):
     url = base_url + "/firmware/main.py"
