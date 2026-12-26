@@ -662,6 +662,44 @@ def room_map(max_hits=10, turn_deg=90):
     return result
 
 
+def measure_rectangle(max_try=3):
+    """JM 2026-12-26: the room is a rectangle; measure it directly instead
+    of tracing a perimeter. From wherever the robot stands: drive to a wall
+    (x1), turn 180, drive to the opposite wall (x2) => width = x1+x2; turn
+    90, same for the other axis => length = y1+y2. Four traversals, no
+    perimeter tracing, robust to wandering traces. Each traversal retries
+    up to max_try times with a small heading nudge if it grazes (<0.3 m).
+    """
+    out = {'fw': FIRMWARE_VERSION, 'mode': 'rect', 'axes': []}
+    for axis in range(2):
+        if axis == 1:
+            turn_right(90)
+        dists = []
+        for leg in range(2):
+            d = None
+            for _try in range(max_try):
+                feed_wdt()
+                hit, delta_mm, ms = drive_until_bump(MAP_DRIVE_MS_MAX)
+                d, dsrc = _pick_distance_m(delta_mm, ms)
+                if d >= 0.3 or not hit:
+                    break
+                # grazed something close: back up and nudge heading, retry
+                uart.write(DRIVE_LEFT)
+                safe_sleep(1200)
+                uart.write(STOP)
+                safe_sleep(300)
+                turn_right(10)
+            dists.append(d)
+            if leg == 0:
+                turn_right(180)
+        out['axes'].append({'axis': axis, 'd': [round(v, 3) if v else None for v in dists],
+                            'span': round(sum(v for v in dists if v), 3)})
+    out['width_m'] = out['axes'][0]['span']
+    out['length_m'] = out['axes'][1]['span']
+    print("room_rect: width={} length={}".format(out['width_m'], out['length_m']))
+    return out
+
+
 def post_room_map(result, service_url):
     try:
         res = urequests.post(service_url + "/roommap",
@@ -720,6 +758,11 @@ def execute_instructions(instructions):
                     _res = room_map(max_hits=_mh, turn_deg=_td)
                     if _res:
                         post_room_map(_res, _cfg["serviceUrl"])
+                if "room_rect" in step:
+                    _cfg = load_config()
+                    _res = measure_rectangle()
+                    if _res:
+                        post_room_map(_res, _cfg["serviceUrl"])
             except Exception as _e:
                 print(f"⚠️ Step failed ({step}): {_e}")
     finally:
@@ -776,7 +819,7 @@ def send_roomba_cmd(cmd):
 # ==============================================================================
 # OTA
 # ==============================================================================
-FIRMWARE_VERSION = "2.22-angles"
+FIRMWARE_VERSION = "2.23-roomrect"
 
 def perform_ota(base_url):
     url = base_url + "/firmware/main.py"
