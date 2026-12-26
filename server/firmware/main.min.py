@@ -6,20 +6,15 @@ import machine
 from machine import UART, Pin
 import ujson
 import urequests
-
 from hmc5883l import HMC5883L
-
 from imu import MPU6050
 from machine import I2C
 import math
-
 try:
     import esp32 as _esp_wdt
 except ImportError:
     _esp_wdt = None
-
 WDT_ACTIVE = False
-
 def init_wdt(timeout_ms=30000):
     """Enable the HW watchdog (chip auto-resets if the loop hangs > timeout)."""
     global WDT_ACTIVE
@@ -35,7 +30,6 @@ def init_wdt(timeout_ms=30000):
         WDT_ACTIVE = False
         print("⚠️ HW watchdog init failed: {}".format(e))
         return False
-
 def feed_wdt():
     """Feed the HW watchdog (no-op if disabled)."""
     if WDT_ACTIVE:
@@ -43,7 +37,6 @@ def feed_wdt():
             _esp_wdt.WDT.feed()
         except Exception:
             pass
-
 def safe_sleep(ms):
     """Sleeps for ms, feeding the WDT on every tick."""
     start = time.ticks_ms()
@@ -53,9 +46,7 @@ def safe_sleep(ms):
             break
         time.sleep_ms(1000 if remaining > 1000 else remaining)
         feed_wdt()
-
 uart = UART(1, baudrate=115200, tx=17, rx=16, timeout=200)
-
 START = bytes([128])
 SAFE_MODE = bytes([131])
 FULL_MODE = bytes([132])
@@ -80,7 +71,6 @@ CLIFF_RIGHT = bytes([142, 12])
 ASK_BATTERY_CHARGE = bytes([142, 25])
 ASK_BATTERY_CAPACITY = bytes([142, 26])
 REQUEST_DISTANCE = bytes([142, 19])
-
 try:
     i2c = I2C(0, sda=Pin(22), scl=Pin(21), freq=400000)
     imu = MPU6050(i2c)
@@ -89,7 +79,6 @@ except Exception as e:
     print(f"⚠️ IMU init failed: {e}. Telemetry will continue without IMU.")
     i2c = None
     imu = None
-
 try:
     _compass = HMC5883L(scl=21, sda=22)
     print("✅ Compass initialized")
@@ -97,9 +86,7 @@ except Exception as e:
     print(f"⚠️ Compass init failed: {e}. Will retry lazily.")
     _compass = None
 _compass_fails = 0
-
 GYRO_HEADING = 0.0
-
 def drain_uart():
     """Drop stale RX bytes before a request/response query (review 2026-12-23:
     unconsumed responses from timed-out reads corrupt the NEXT query)."""
@@ -108,7 +95,6 @@ def drain_uart():
             uart.read(64)
     except Exception:
         pass
-
 def load_config(config="config.json"):
     try:
         with open(config, 'r') as file:
@@ -116,26 +102,22 @@ def load_config(config="config.json"):
     except Exception as e:
         print(f"❌ Error loading config: {e}")
         return {"wifi": {"essid": "", "password": ""}, "serviceUrl": ""}
-
 def wifi(essid, password):
     print("Connecting to wifi ...")
     sta_if = network.WLAN(network.STA_IF)
     sta_if.active(True)
     sta_if.connect(essid, password)
-
     attempts = 0
     while not sta_if.isconnected() and attempts < 60:
         print(f"Connecting to wifi... ({attempts}/60)")
         safe_sleep(1000)
         attempts += 1
         feed_wdt()
-
     if not sta_if.isconnected():
         print("⚠️ WiFi connection timeout. Loop will continue and retry later.")
     else:
         print("✅ WiFi connected")
     return sta_if
-
 def sync_time():
     retries = 5
     for i in range(retries):
@@ -154,7 +136,6 @@ def sync_time():
             safe_sleep(1000)
     print("⚠️ NTP falló; continúo sin hora sincronizada.")
     return time.gmtime(0)
-
 def start_roomba():
     power_button = Pin(32, Pin.OUT)
     power_button.value(1)
@@ -162,13 +143,11 @@ def start_roomba():
     power_button.value(0)
     safe_sleep(1000)
     print("powered on")
-
     uart.write(START)
     safe_sleep(200)
     uart.write(SAFE_MODE)
     safe_sleep(200)
     return 1
-
 def get_distance():
     for attempt in range(3):
         try:
@@ -188,7 +167,6 @@ def get_distance():
         except Exception as e:
             print(f"⚠️ Distance read error: {e}")
     return None
-
 def get_battery_percentage():
     try:
         drain_uart()
@@ -197,18 +175,15 @@ def get_battery_percentage():
         raw_charge = uart.read(2)
         if not raw_charge or len(raw_charge) != 2:
             raise ValueError("Charge read fail")
-        
         uart.write(ASK_BATTERY_CAPACITY)
         safe_sleep(20)
         raw_capacity = uart.read(2)
         if not raw_capacity or len(raw_capacity) != 2:
             raise ValueError("Capacity read fail")
-            
         return (int.from_bytes(raw_charge, 'big') / int.from_bytes(raw_capacity, 'big')) * 100
     except Exception as e:
         print(f"⚠️ Battery read failed: {e}")
         return -1
-
 def get_compass_angle():
     global _compass, _compass_fails
     try:
@@ -224,7 +199,6 @@ def get_compass_angle():
             print(f"⚠️ Compass failed 3x in a row (bus quieting on; gyro heading is the source of truth): {e}")
         print(f"⚠️ Compass read error: {e}")
         return -1
-
 def check_for_collision():
     try:
         drain_uart()
@@ -238,11 +212,9 @@ def check_for_collision():
     except Exception as e:
         print(f"⚠️ Collision check error: {e}")
     return 'unknown'
-
 def actual_time():
     t = time.localtime()
     return "{}-{:02d}-{:02d}-{:02d}-{:02d}-{:02d}".format(t[0], t[1], t[2], t[3], t[4], t[5])
-
 def get_gyroscope():
     if imu is None: return None
     try:
@@ -257,7 +229,6 @@ def get_gyroscope():
     except Exception as e:
         print(f"⚠️ Gyro read error: {e}")
         return None
-
 def get_cliff():
     cliff_sensors = {}
     for name, cmd in [("left", CLIFF_LEFT), ("front_left", CLIFF_FRONT_LEFT), ("front_right", CLIFF_FRONT_RIGHT), ("right", CLIFF_RIGHT)]:
@@ -270,11 +241,9 @@ def get_cliff():
         except:
             cliff_sensors[name] = -1
     return cliff_sensors
-
 LAST_TURN = None
 _tick = 0
 _distance_raw = 0
-
 def get_sensors_data():
     sensors_data = {}
     try: sensors_data['distance'] = get_distance()
@@ -306,7 +275,6 @@ def get_sensors_data():
         if LAST_TURN: sensors_data['last_turn'] = LAST_TURN
     except: pass
     return sensors_data
-
 def send_sensors_data(sensors_data, service_url):
     request_url = service_url + "/sensors"
     headers = {'Content-Type': 'application/json'}
@@ -319,7 +287,6 @@ def send_sensors_data(sensors_data, service_url):
     except Exception as e:
         print(f"⚠️ Error sending data: {e}")
         return None
-
 def get_instructions(service_url):
     request_url = service_url + "/instructions"
     try:
@@ -330,39 +297,32 @@ def get_instructions(service_url):
     except Exception as e:
         print(f"⚠️ Error getting instructions: {e}")
         return None
-
 def stop():
     uart.write(STOP)
     safe_sleep(200)
-
 def dock():
     uart.write(DOCK)
     safe_sleep(200)
-
 def forward(distance):
     uart.write(STOP)
     uart.write(DRIVE)
     safe_sleep(int((4.55 * distance)/50 * 1000))
     uart.write(STOP)
-
 def backward(distance):
     uart.write(STOP)
     uart.write(DRIVE_BACK)
     safe_sleep(int((4.55 * distance)/50 * 1000))
     uart.write(STOP)
-
 def _turn_time_based(direction, angle):
     """v2.9 logic, kept as fallback when the gyro is unavailable."""
-    fast_rate = 34.0   # deg/s (calibrated v2.4: 2.67 s per 90 deg)
-    slow_rate = 13.5   # deg/s (turn=40 ≈ 40% of turn=100)
-    margin = 25        # deg reserved for the slow phase
-
+    fast_rate = 34.0
+    slow_rate = 13.5
+    margin = 25
     def slow_spin(dirn, deg):
         cmd = TURN_RIGHT_SLOW if dirn == 'right' else TURN_LEFT_SLOW
         uart.write(cmd)
         safe_sleep(int(deg / slow_rate * 1000))
         uart.write(STOP)
-
     if angle <= margin:
         slow_spin(direction, angle)
     else:
@@ -372,7 +332,6 @@ def _turn_time_based(direction, angle):
         safe_sleep(int((angle - margin) / fast_rate * 1000))
         slow_spin(direction, margin)
     return True
-
 def _gyro_spin(direction, target, margin=25):
     """v2.14: rotate until the MPU6050 gyro says we turned `target` degrees.
     Compass-free (magnetic fields in the room proved unreliable for >=150 deg
@@ -386,8 +345,7 @@ def _gyro_spin(direction, target, margin=25):
     slow_cmd = TURN_RIGHT_SLOW if direction == 'right' else TURN_LEFT_SLOW
     uart.write(STOP)
     safe_sleep(100)
-
-    scale = None  # deprecated self-detect (lib verified: deg/s); kept unused
+    scale = None
     scale = 1.0
     acc = 0.0
     phase = 'fast'
@@ -397,7 +355,7 @@ def _gyro_spin(direction, target, margin=25):
     uart.write(fast_cmd)
     t_prev = time.ticks_ms()
     t_start = t_prev
-    max_ms = int(target / 10.0 * 1000) + 8000  # generous timeout
+    max_ms = int(target / 10.0 * 1000) + 8000
     while True:
         safe_sleep(30)
         now = time.ticks_ms()
@@ -432,7 +390,6 @@ def _gyro_spin(direction, target, margin=25):
     else:
         GYRO_HEADING = (GYRO_HEADING - acc) % 360
     return acc
-
 def _turn_closed_loop(direction, angle):
     """v2.14: gyro-integrated rotation (compass-free). Falls back to the
     v2.9 time-based + compass-verify path when the gyro is unusable.
@@ -460,7 +417,6 @@ def _turn_closed_loop(direction, angle):
     global LAST_TURN
     LAST_TURN = {'dir': direction, 'cmd': angle, 'gyro': round(meas, 1), 'compass': compass_delta}
     return True
-
 def turn_left(angle):
     if _turn_closed_loop('left', angle):
         return
@@ -468,7 +424,6 @@ def turn_left(angle):
     uart.write(DRIVE_LEFT)
     safe_sleep(int((2.67 * angle)/90 * 1000))
     uart.write(STOP)
-
 def turn_right(angle):
     if _turn_closed_loop('right', angle):
         return
@@ -476,10 +431,8 @@ def turn_right(angle):
     uart.write(DRIVE_RIGHT)
     safe_sleep(int((2.67 * angle)/90 * 1000))
     uart.write(STOP)
-
-ROBOT_RADIUS_MM = 178  # Create 2 radius: bumper touches wall at ~17.8 cm from center
-MAP_DRIVE_MS_MAX = 45000  # 4.5 m at 100 mm/s → long enough for any room
-
+ROBOT_RADIUS_MM = 178
+MAP_DRIVE_MS_MAX = 45000
 def drive_until_bump(max_ms):
     """Drive straight at 100 mm/s until a bumper triggers or timeout.
     Returns (hit, board_delta_mm, drive_ms)."""
@@ -506,7 +459,6 @@ def drive_until_bump(max_ms):
         except Exception:
             delta = None
     return hit, delta, ms
-
 def _pick_distance_m(delta_mm, ms):
     """Prefer board odometry when sane; fall back to time-based 100 mm/s.
     v2.18: cross-check board against the time-based estimate — if they disagree
@@ -523,7 +475,6 @@ def _pick_distance_m(delta_mm, ms):
         except Exception:
             pass
     return t_based, 'time'
-
 def room_map(max_hits=10, turn_deg=90):
     """Trace the room perimeter by driving until bump + closed-loop 90° turns.
     Returns a JSON-serializable dict with the hit chain (or None on failure).
@@ -570,7 +521,6 @@ def room_map(max_hits=10, turn_deg=90):
     except Exception as e:
         print("room_map: no pude guardar archivo:", e)
     return result
-
 def post_room_map(result, service_url):
     try:
         res = urequests.post(service_url + "/roommap",
@@ -580,51 +530,95 @@ def post_room_map(result, service_url):
         print("room_map: POST ok")
     except Exception as e:
         print("room_map: POST falló:", e)
-
+GUARD_PAUSE = [False]
+GUARD_STATE = {'prev': None, 'streak': 0, 'cooldown': 0}
 def execute_instructions(instructions):
-    if not instructions or "steps" not in instructions:
+    GUARD_PAUSE[0] = True
+    GUARD_STATE['prev'] = None
+    GUARD_STATE['streak'] = 0
+    try:
+        if not instructions or "steps" not in instructions:
+            return
+        for step in instructions["steps"]:
+            feed_wdt()
+            try:
+                if "ota" in step:
+                    _cfg = load_config()
+                    perform_ota(_cfg["serviceUrl"])
+                    continue
+                if "dock" in step: send_roomba_cmd(DOCK)
+                if "clean" in step: send_roomba_cmd(CLEAN)
+                if "turn_left" in step: turn_left(int(step["turn_left"]))
+                if "turn_right" in step: turn_right(int(step["turn_right"]))
+                if "forward" in step: forward(int(step["forward"]))
+                if "backward" in step: backward(int(step["backward"]))
+                if "calib_spin" in step:
+                    ms = int(step["calib_spin"])
+                    direction = step.get("calib_dir", "right")
+                    cmd = DRIVE_RIGHT if direction == "right" else DRIVE_LEFT
+                    uart.write(STOP)
+                    safe_sleep(50)
+                    uart.write(cmd)
+                    safe_sleep(ms)
+                    uart.write(STOP)
+                    print("calib_spin {} ms ({}): done".format(ms, direction))
+                if "room_map" in step:
+                    _v = step["room_map"]
+                    _mh = int(_v) if not isinstance(_v, dict) else int(_v.get("hits", 10))
+                    _cfg = load_config()
+                    _res = room_map(max_hits=_mh)
+                    if _res:
+                        post_room_map(_res, _cfg["serviceUrl"])
+            except Exception as _e:
+                print(f"⚠️ Step failed ({step}): {_e}")
+    finally:
+        GUARD_PAUSE[0] = False
+        GUARD_STATE['prev'] = None
+        GUARD_STATE['streak'] = 0
+def clean_guard(sensors_data):
+    """JM idea 2026-12-26: si la robot se mueve SOLO (el modo clean se
+    re-enciende al moverla a mano), pulsar CLEAN para pararla. Solo corre
+    cuando no hay lote de instrucciones en curso (GUARD_PAUSE). Detección:
+    giro sostenido (>15°/s) u odometría con delta sensato (0.05-3 m por
+    tick) en 2 ticks consecutivos. Tras pulsar, cooldown 30 s. El toggle es
+    auto-corregible: un disparo falso la enciende/apaga y el siguiente tick
+    de movimiento la deja en OFF.
+    """
+    if GUARD_PAUSE[0]:
         return
-    for step in instructions["steps"]:
-        feed_wdt()
-        try:
-            if "ota" in step:
-                _cfg = load_config()
-                perform_ota(_cfg["serviceUrl"])
-                continue
-            if "dock" in step: send_roomba_cmd(DOCK)
-            if "turn_left" in step: turn_left(int(step["turn_left"]))
-            if "turn_right" in step: turn_right(int(step["turn_right"]))
-            if "forward" in step: forward(int(step["forward"]))
-            if "backward" in step: backward(int(step["backward"]))
-            if "calib_spin" in step:
-                ms = int(step["calib_spin"])
-                direction = step.get("calib_dir", "right")
-                cmd = DRIVE_RIGHT if direction == "right" else DRIVE_LEFT
-                uart.write(STOP)
-                safe_sleep(50)
-                uart.write(cmd)
-                safe_sleep(ms)
-                uart.write(STOP)
-                print("calib_spin {} ms ({}): done".format(ms, direction))
-            if "room_map" in step:
-                _v = step["room_map"]
-                _mh = int(_v) if not isinstance(_v, dict) else int(_v.get("hits", 10))
-                _cfg = load_config()
-                _res = room_map(max_hits=_mh)
-                if _res:
-                    post_room_map(_res, _cfg["serviceUrl"])
-        except Exception as _e:
-            print(f"⚠️ Step failed ({step}): {_e}")
-
+    now = time.ticks_ms()
+    if GUARD_STATE['cooldown'] and \
+            time.ticks_diff(now, GUARD_STATE['cooldown']) < 30000:
+        return
+    g = sensors_data.get('gyro') or {}
+    gz = abs(g.get('z', 0))
+    gy = abs(g.get('y', 0))
+    d = sensors_data.get('distance', 0)
+    moving = (gz > 15 or gy > 15)
+    prev = GUARD_STATE['prev']
+    if prev is not None:
+        dd = d - prev
+        if 0.05 < dd < 3.0:
+            moving = True
+        elif dd < -0.05:
+            moving = False
+    GUARD_STATE['prev'] = d
+    if moving:
+        GUARD_STATE['streak'] += 1
+    else:
+        GUARD_STATE['streak'] = 0
+    if GUARD_STATE['streak'] >= 2:
+        GUARD_STATE['streak'] = 0
+        GUARD_STATE['cooldown'] = now
+        print("🛡️ clean_guard: movimiento autonomo detectado -> pulso CLEAN")
+        send_roomba_cmd(CLEAN)
 def send_roomba_cmd(cmd):
     try:
         uart.write(cmd)
         safe_sleep(200)
     except Exception as e:
         print(f"⚠️ Command error: {e}")
-
-FIRMWARE_VERSION = "2.18-odometry"
-
+FIRMWARE_VERSION = "2.21-clean-guard"
 def perform_ota(base_url):
     url = base_url + "/firmware/main.py"
     print("OTA: descargando", url)
@@ -635,13 +629,11 @@ def perform_ota(base_url):
     except Exception as e:
         print("OTA-ERROR: download failed:", e)
         return False
-
     try:
         compile(new_text, "main.py", "exec")
     except Exception as e:
         print("OTA-ERROR: syntax error:", e)
         return False
-
     import os
     try:
         with open("/main_new.py", "w") as f:
@@ -659,23 +651,39 @@ def perform_ota(base_url):
         except Exception as e2:
             print("OTA-ERROR: restore failed:", e2)
         return False
-
     print("OTA-OK: updated. Rebooting...")
     safe_sleep(1000)
     machine.reset()
     return True
-
+def boot_ota_check(base_url):
+    """v2.20 (JM idea 2026-12-25): at boot the heap is fresh, so this is the
+    moment to compare the remote firmware version with the local one and,
+    if newer/different, download + compile + install + reset. A physical
+    power-cycle then applies the OTA by itself: after days of uptime the heap
+    is too tight to buffer+compile the ~25 KB source (silent MemoryError)."""
+    try:
+        resp = urequests.get(base_url + "/firmware/version", timeout=10)
+        remote = resp.text.strip()
+        resp.close()
+    except Exception as e:
+        print("boot-ota: version check failed:", e)
+        return False
+    if not remote or remote == FIRMWARE_VERSION:
+        return False
+    print("boot-ota: remote {} != local {} -> installing".format(remote, FIRMWARE_VERSION))
+    feed_wdt()
+    ok = perform_ota(base_url)
+    print("boot-ota: perform_ota ->", ok)
+    return ok
 def main_program():
     init_wdt(30000)
-
     uart.write(STOP)
     safe_sleep(200)
-
     config = load_config()
     sta_if = wifi(config["wifi"]["essid"], config["wifi"]["password"])
     sync_time()
+    boot_ota_check(config["serviceUrl"])
     start_roomba()
-
     _c = get_compass_angle()
     global GYRO_HEADING
     if _c >= 0:
@@ -683,21 +691,17 @@ def main_program():
         print("GYRO_HEADING seeded from compass: {}".format(_c))
     else:
         print("GYRO_HEADING: compass dead at boot, starting at 0")
-
     forward(1)
     backward(1)
     turn_left(10)
     turn_right(10)
-
     docking = False
-
     while True:
         feed_wdt()
         try:
             sensors_data = get_sensors_data()
             print(f"Telemetry: {sensors_data}")
             send_sensors_data(sensors_data, config["serviceUrl"])
-            
             if sensors_data.get('battery', -1) < 0:
                 print("⚠️ Brain silent → power-button wake + handshake")
                 try:
@@ -713,7 +717,6 @@ def main_program():
                 if rb > 0:
                     sensors_data['battery'] = rb
                     print("✅ Brain awake, battery {}%".format(round(rb, 1)))
-            
             batt = sensors_data.get('battery', -1)
             if batt > 0 and batt < 30:
                 if not docking:
@@ -724,7 +727,8 @@ def main_program():
                     docking = True
             elif batt > 35:
                 docking = False
-            
+            if not docking:
+                clean_guard(sensors_data)
             if not docking:
                 instructions = get_instructions(config["serviceUrl"])
                 if instructions:
@@ -737,13 +741,10 @@ def main_program():
                         break
                     safe_sleep(1000)
                 print("✅ WiFi reconnected" if sta_if.isconnected() else "⚠️ WiFi still down")
-            
             safe_sleep(2000)
-            
         except Exception as e:
             print(f"⚠️ Error in main loop: {e}")
             safe_sleep(5000)
-
 while True:
     try:
         main_program()

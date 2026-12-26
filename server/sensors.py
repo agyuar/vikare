@@ -56,6 +56,22 @@ def roommap():
 # Firmware OTA endpoint: el ESP32 (2.2-robust) descarga /firmware/main.py
 # 2026-12-23: serve the minified build when available — the ESP32 heap is tight
 # after hours of uptime and the 32 KB download/compile kept failing silently.
+@app.route('/firmware/version')
+def serve_firmware_version():
+    # v2.20: plain-text version so the ESP32 can compare at boot without
+    # downloading the whole source (boot_ota_check in main.py).
+    fw = os.path.join(SERVER_DIR, 'firmware', 'main.py')
+    try:
+        with open(fw) as f:
+            for line in f:
+                if line.startswith('FIRMWARE_VERSION ='):
+                    ver = line.split('"')[1]
+                    return app.response_class(ver, mimetype='text/plain')
+    except Exception:
+        pass
+    return app.response_class('', mimetype='text/plain'), 404
+
+
 @app.route('/firmware/main.py')
 def serve_firmware():
     fw_min = os.path.join(SERVER_DIR, 'firmware', 'main.min.py')

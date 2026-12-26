@@ -131,8 +131,14 @@ def main():
                 angles.append(round(math.degrees(math.acos(max(-1, min(1, dot / (m1 * m2))))), 1))
         print("angulos (deg):", angles)
         if all(85 <= a <= 95 for a in angles):
-            w, l = sorted(res['sides_m'])
-            print("=> RECTANGULO {}m x {}m (area {} m2)".format(w, l, res['area_m2']))
+            s = res['sides_m']
+            if len(s) == 4:
+                # lados opuestos del trazado: s[0]~s[2], s[1]~s[3]
+                w = (s[0] + s[2]) / 2.0
+                l = (s[1] + s[3]) / 2.0
+                print("=> RECTANGULO {:.2f}m x {:.2f}m (area {} m2)".format(w, l, res['area_m2']))
+            else:
+                print("=> lados:", s)
     json.dump(res, open(path + '.fit.json', 'w'), indent=1)
     print("fit saved:", path + '.fit.json')
 

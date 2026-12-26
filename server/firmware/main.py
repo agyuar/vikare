@@ -667,44 +667,97 @@ def post_room_map(result, service_url):
         print("room_map: POST falló:", e)
 
 
+# Clean-guard state (v2.21): GUARD_PAUSE se activa durante execute_instructions
+GUARD_PAUSE = [False]
+GUARD_STATE = {'prev': None, 'streak': 0, 'cooldown': 0}
+
+
 def execute_instructions(instructions):
-    if not instructions or "steps" not in instructions:
+    GUARD_PAUSE[0] = True
+    GUARD_STATE['prev'] = None
+    GUARD_STATE['streak'] = 0
+    try:
+        if not instructions or "steps" not in instructions:
+            return
+        for step in instructions["steps"]:
+            feed_wdt()
+            # Review 2026-12-23: one bad step must not abort the whole batch
+            # (v2.11: a "scan" step raised NameError — function never existed —
+            # and the main-loop except swallowed the remaining steps).
+            try:
+                if "ota" in step:
+                    _cfg = load_config()
+                    perform_ota(_cfg["serviceUrl"])
+                    continue
+                if "dock" in step: send_roomba_cmd(DOCK)
+                if "clean" in step: send_roomba_cmd(CLEAN)
+                if "turn_left" in step: turn_left(int(step["turn_left"]))
+                if "turn_right" in step: turn_right(int(step["turn_right"]))
+                if "forward" in step: forward(int(step["forward"]))
+                if "backward" in step: backward(int(step["backward"]))
+                if "calib_spin" in step:
+                    # Calibration: raw fast spin for exactly N ms, no compass, no correction
+                    ms = int(step["calib_spin"])
+                    direction = step.get("calib_dir", "right")
+                    cmd = DRIVE_RIGHT if direction == "right" else DRIVE_LEFT
+                    uart.write(STOP)
+                    safe_sleep(50)
+                    uart.write(cmd)
+                    safe_sleep(ms)
+                    uart.write(STOP)
+                    print("calib_spin {} ms ({}): done".format(ms, direction))
+                if "room_map" in step:
+                    _v = step["room_map"]
+                    _mh = int(_v) if not isinstance(_v, dict) else int(_v.get("hits", 10))
+                    _cfg = load_config()
+                    _res = room_map(max_hits=_mh)
+                    if _res:
+                        post_room_map(_res, _cfg["serviceUrl"])
+            except Exception as _e:
+                print(f"⚠️ Step failed ({step}): {_e}")
+    finally:
+        GUARD_PAUSE[0] = False
+        GUARD_STATE['prev'] = None
+        GUARD_STATE['streak'] = 0
+
+
+def clean_guard(sensors_data):
+    """JM idea 2026-12-26: si la robot se mueve SOLO (el modo clean se
+    re-enciende al moverla a mano), pulsar CLEAN para pararla. Solo corre
+    cuando no hay lote de instrucciones en curso (GUARD_PAUSE). Detección:
+    giro sostenido (>15°/s) u odometría con delta sensato (0.05-3 m por
+    tick) en 2 ticks consecutivos. Tras pulsar, cooldown 30 s. El toggle es
+    auto-corregible: un disparo falso la enciende/apaga y el siguiente tick
+    de movimiento la deja en OFF.
+    """
+    if GUARD_PAUSE[0]:
         return
-    for step in instructions["steps"]:
-        feed_wdt()
-        # Review 2026-12-23: one bad step must not abort the whole batch
-        # (v2.11: a "scan" step raised NameError — function never existed —
-        # and the main-loop except swallowed the remaining steps).
-        try:
-            if "ota" in step:
-                _cfg = load_config()
-                perform_ota(_cfg["serviceUrl"])
-                continue
-            if "dock" in step: send_roomba_cmd(DOCK)
-            if "turn_left" in step: turn_left(int(step["turn_left"]))
-            if "turn_right" in step: turn_right(int(step["turn_right"]))
-            if "forward" in step: forward(int(step["forward"]))
-            if "backward" in step: backward(int(step["backward"]))
-            if "calib_spin" in step:
-                # Calibration: raw fast spin for exactly N ms, no compass, no correction
-                ms = int(step["calib_spin"])
-                direction = step.get("calib_dir", "right")
-                cmd = DRIVE_RIGHT if direction == "right" else DRIVE_LEFT
-                uart.write(STOP)
-                safe_sleep(50)
-                uart.write(cmd)
-                safe_sleep(ms)
-                uart.write(STOP)
-                print("calib_spin {} ms ({}): done".format(ms, direction))
-            if "room_map" in step:
-                _v = step["room_map"]
-                _mh = int(_v) if not isinstance(_v, dict) else int(_v.get("hits", 10))
-                _cfg = load_config()
-                _res = room_map(max_hits=_mh)
-                if _res:
-                    post_room_map(_res, _cfg["serviceUrl"])
-        except Exception as _e:
-            print(f"⚠️ Step failed ({step}): {_e}")
+    now = time.ticks_ms()
+    if GUARD_STATE['cooldown'] and \
+            time.ticks_diff(now, GUARD_STATE['cooldown']) < 30000:
+        return
+    g = sensors_data.get('gyro') or {}
+    gz = abs(g.get('z', 0))
+    gy = abs(g.get('y', 0))
+    d = sensors_data.get('distance', 0)
+    moving = (gz > 15 or gy > 15)
+    prev = GUARD_STATE['prev']
+    if prev is not None:
+        dd = d - prev
+        if 0.05 < dd < 3.0:
+            moving = True
+        elif dd < -0.05:
+            moving = False  # odometría basura (valores negativos conocidos)
+    GUARD_STATE['prev'] = d
+    if moving:
+        GUARD_STATE['streak'] += 1
+    else:
+        GUARD_STATE['streak'] = 0
+    if GUARD_STATE['streak'] >= 2:
+        GUARD_STATE['streak'] = 0
+        GUARD_STATE['cooldown'] = now
+        print("🛡️ clean_guard: movimiento autonomo detectado -> pulso CLEAN")
+        send_roomba_cmd(CLEAN)
 
 def send_roomba_cmd(cmd):
     try:
@@ -716,7 +769,7 @@ def send_roomba_cmd(cmd):
 # ==============================================================================
 # OTA
 # ==============================================================================
-FIRMWARE_VERSION = "2.18-odometry"
+FIRMWARE_VERSION = "2.21-clean-guard"
 
 def perform_ota(base_url):
     url = base_url + "/firmware/main.py"
@@ -761,6 +814,28 @@ def perform_ota(base_url):
     machine.reset()
     return True
 
+
+def boot_ota_check(base_url):
+    """v2.20 (JM idea 2026-12-25): at boot the heap is fresh, so this is the
+    moment to compare the remote firmware version with the local one and,
+    if newer/different, download + compile + install + reset. A physical
+    power-cycle then applies the OTA by itself: after days of uptime the heap
+    is too tight to buffer+compile the ~25 KB source (silent MemoryError)."""
+    try:
+        resp = urequests.get(base_url + "/firmware/version", timeout=10)
+        remote = resp.text.strip()
+        resp.close()
+    except Exception as e:
+        print("boot-ota: version check failed:", e)
+        return False
+    if not remote or remote == FIRMWARE_VERSION:
+        return False
+    print("boot-ota: remote {} != local {} -> installing".format(remote, FIRMWARE_VERSION))
+    feed_wdt()
+    ok = perform_ota(base_url)
+    print("boot-ota: perform_ota ->", ok)
+    return ok
+
 # ==============================================================================
 # MAIN LOOP
 # ==============================================================================
@@ -777,6 +852,9 @@ def main_program():
     config = load_config()
     sta_if = wifi(config["wifi"]["essid"], config["wifi"]["password"])
     sync_time()
+    # v2.20: self-update while the heap is still fresh (before the telemetry
+    # loop starts accumulating buffers). perform_ota() resets on success.
+    boot_ota_check(config["serviceUrl"])
     start_roomba()
 
     # v2.15: seed the gyro-integrated absolute heading from the compass
@@ -833,6 +911,10 @@ def main_program():
                     docking = True
             elif batt > 35:
                 docking = False
+            
+            # 2.5 Clean guard (JM 2026-12-26): movimiento autonomo -> pulso CLEAN
+            if not docking:
+                clean_guard(sensors_data)
             
             # 3. Get and Execute Instructions (skip while docking).
             # Review 2026-12-23: the server DELETES instructions.yaml on GET,

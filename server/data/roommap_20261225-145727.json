@@ -1,0 +1,20 @@
+{
+ "fw": "2.17-busquiet",
+ "time": "2026-12-25-13-57-25",
+ "radius_mm": 178,
+ "hits": [
+  {
+   "drive_ms": 692,
+   "cx": 0.008000001,
+   "d_mm_board": 0,
+   "d_src": "time",
+   "hit": true,
+   "h_drive": 277.0,
+   "cy": -0.069,
+   "slip_deg": null,
+   "h_after": 277.0,
+   "d_m": 0.069,
+   "i": 0
+  }
+ ]
+}
