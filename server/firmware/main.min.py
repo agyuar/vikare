@@ -485,6 +485,7 @@ def room_map(max_hits=10, turn_deg=90):
     x = 0.0
     y = 0.0
     h = GYRO_HEADING
+    prev_short = False
     c0 = get_compass_angle()
     if c0 >= 0:
         print("room_map: gyro heading {} (compass says {})".format(round(h), c0))
@@ -509,8 +510,10 @@ def room_map(max_hits=10, turn_deg=90):
         print("room_map #{}: hit={} d={}m({}) h={} slip={} -> ({}, {})".format(
             i, hit, d, dsrc, h, slip, cx, cy))
         x, y = cx, cy
+        prev_short = (not hit) or d < 0.25
         if i < max_hits - 1:
-            turn_right(turn_deg)
+            td = (turn_deg + 45) if prev_short else turn_deg
+            turn_right(td)
             h = GYRO_HEADING
     result = {'fw': FIRMWARE_VERSION, 'time': actual_time(),
               'radius_mm': ROBOT_RADIUS_MM, 'hits': hits}
@@ -565,8 +568,9 @@ def execute_instructions(instructions):
                 if "room_map" in step:
                     _v = step["room_map"]
                     _mh = int(_v) if not isinstance(_v, dict) else int(_v.get("hits", 10))
+                    _td = 90 if not isinstance(_v, dict) else int(_v.get("turn", 90))
                     _cfg = load_config()
-                    _res = room_map(max_hits=_mh)
+                    _res = room_map(max_hits=_mh, turn_deg=_td)
                     if _res:
                         post_room_map(_res, _cfg["serviceUrl"])
             except Exception as _e:
@@ -618,7 +622,7 @@ def send_roomba_cmd(cmd):
         safe_sleep(200)
     except Exception as e:
         print(f"⚠️ Command error: {e}")
-FIRMWARE_VERSION = "2.21-clean-guard"
+FIRMWARE_VERSION = "2.22-angles"
 def perform_ota(base_url):
     url = base_url + "/firmware/main.py"
     print("OTA: descargando", url)
