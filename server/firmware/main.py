@@ -700,6 +700,114 @@ def measure_rectangle(max_try=3):
     return out
 
 
+DRIVE_BACK_CLEAN = bytes([137]) + bytes([255, 155, 255, 155])  # both wheels -101 mm/s
+
+
+def wall_follow(max_s=150, lost_ms=900, seg_max_ms=6000):
+    """v2.24: perimeter tracing with the right-hand rule (JM 2026-12-26).
+    The Create 2's only IR sensors are the 4 downward cliff sensors and the
+    omni IR *receiver* (remote/dock/virtual-wall beacons) — neither can see
+    a wall — so contact = bumpers and pose = dead reckoning (wheel odometry
+    cross-checked against time via _pick_distance_m, heading = gyro-integrated
+    GYRO_HEADING). Furniture islands get traced as inner loops; the server
+    side recovers the room rectangle as the min-area rectangle over the
+    convex hull of the trace."""
+    from math import sin, cos, radians
+    x = y = 0.0
+    x0, y0 = 0.0, 0.0
+    h = GYRO_HEADING
+    trace = [[round(x, 3), round(y, 3)]]
+    events = []
+    t_start = time.ticks_ms()
+    last_contact_ms = t_start
+    n_seg = 0
+    closed = False
+    while True:
+        feed_wdt()
+        now = time.ticks_ms()
+        elapsed = time.ticks_diff(now, t_start)
+        if elapsed > max_s * 1000:
+            events.append('max_s')
+            break
+        try:
+            bat = get_battery_percentage()
+            if bat is not None and 0 <= bat < 35:
+                events.append('lowbat_{}'.format(bat))
+                break
+        except Exception:
+            pass
+        # --- one straight segment with bumper polling ---
+        d_before = get_distance()
+        seg_t0 = time.ticks_ms()
+        uart.write(STOP)
+        safe_sleep(80)
+        uart.write(DRIVE)  # 100 mm/s, straight
+        event = None
+        while True:
+            safe_sleep(50)
+            feed_wdt()
+            c = check_for_collision()
+            tnow = time.ticks_ms()
+            if c == 'right':
+                last_contact_ms = tnow
+            elif c in ('front', 'left'):
+                event = 'front' if c == 'front' else 'ltap'
+                break
+            elif time.ticks_diff(tnow, last_contact_ms) > lost_ms:
+                event = 'lost'
+                break
+            if time.ticks_diff(tnow, seg_t0) > seg_max_ms:
+                event = 'seg_max'
+                break
+        uart.write(STOP)
+        safe_sleep(350)  # let wheels settle
+        d_after = get_distance()
+        delta = None
+        if d_before is not None and d_after is not None:
+            try:
+                delta = int(d_after) - int(d_before)
+            except Exception:
+                delta = None
+        ms = time.ticks_diff(time.ticks_ms(), seg_t0)
+        d, src = _pick_distance_m(delta, ms)
+        rad = radians(h)
+        x += d * cos(rad)
+        y += d * sin(rad)
+        trace.append([round(x, 3), round(y, 3)])
+        n_seg += 1
+        print("wall_follow seg{}: {} d={:.2f}m({}) h={} -> ({:.2f},{:.2f})".format(
+            n_seg, event, d, src, round(h), x, y))
+        if event == 'front' or event == 'ltap':
+            # back up 0.3 m then turn toward the wall side (right-hand rule)
+            uart.write(DRIVE_BACK_CLEAN)
+            safe_sleep(3000)
+            uart.write(STOP)
+            safe_sleep(250)
+            turn_right(45)
+            h = GYRO_HEADING
+            events.append('front_R45')
+        elif event == 'lost':
+            turn_right(25)
+            h = GYRO_HEADING
+            events.append('lost_R25')
+        elif event == 'seg_max':
+            turn_right(10)
+            h = GYRO_HEADING
+            events.append('segmax_R10')
+        # loop-closure check (only after a while, so we don't stop at start)
+        if elapsed > 30000 and abs(x - x0) < 0.30 and abs(y - y0) < 0.30:
+            closed = True
+            events.append('closed')
+            break
+    out = {'fw': FIRMWARE_VERSION, 'mode': 'wall', 'trace': trace,
+           'events': events, 'n_seg': n_seg,
+           'duration_s': round(time.ticks_diff(time.ticks_ms(), t_start) / 1000.0, 1),
+           'closed': closed}
+    print("wall_follow: segs={} dur={}s closed={} events={}".format(
+        n_seg, out['duration_s'], closed, ','.join(events[:12])))
+    return out
+
+
 def post_room_map(result, service_url):
     try:
         res = urequests.post(service_url + "/roommap",
@@ -763,6 +871,13 @@ def execute_instructions(instructions):
                     _res = measure_rectangle()
                     if _res:
                         post_room_map(_res, _cfg["serviceUrl"])
+                if "wall_follow" in step:
+                    _v = step["wall_follow"]
+                    _ms = 150 if not isinstance(_v, dict) else int(_v.get("max_s", 150))
+                    _cfg = load_config()
+                    _res = wall_follow(max_s=_ms)
+                    if _res:
+                        post_room_map(_res, _cfg["serviceUrl"])
             except Exception as _e:
                 print(f"⚠️ Step failed ({step}): {_e}")
     finally:
@@ -819,7 +934,7 @@ def send_roomba_cmd(cmd):
 # ==============================================================================
 # OTA
 # ==============================================================================
-FIRMWARE_VERSION = "2.23-roomrect"
+FIRMWARE_VERSION = "2.24-wallfollow"
 
 def perform_ota(base_url):
     url = base_url + "/firmware/main.py"
